@@ -10,6 +10,7 @@ State lives under <config dir>/wforge/ (default ~/.claude/wforge/):
 """
 import json
 import os
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -69,6 +70,53 @@ def option(name, default):
         return float(raw)
     except ValueError:
         return default
+
+
+def option_bool(name, default):
+    raw = os.environ.get("CLAUDE_PLUGIN_OPTION_" + name.upper())
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
+def board_port():
+    raw = os.environ.get("WFORGE_BOARD_PORT")
+    if raw:
+        try:
+            return int(raw)
+        except ValueError:
+            pass
+    return int(option("board_port", 7433))
+
+
+def git_root(cwd=None):
+    """The git top level of cwd (default: the process cwd), or cwd itself outside a repo."""
+    cwd = cwd or os.getcwd()
+    try:
+        r = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=3, cwd=cwd)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return os.path.abspath(cwd)
+
+
+def roots_path():
+    return os.path.join(state_dir(), "roots.json")
+
+
+def register_root(root):
+    """Remember a repo the user opened a session in, so the board can offer it. Keeps the last 12."""
+    d = read_json(roots_path(), {}) or {}
+    d[root] = int(time.time())
+    keep = dict(sorted(d.items(), key=lambda kv: -kv[1])[:12])
+    write_json(roots_path(), keep)
+    return keep
+
+
+def recent_roots():
+    d = read_json(roots_path(), {}) or {}
+    return [k for k, _ in sorted(d.items(), key=lambda kv: -kv[1])]
 
 
 def thresholds():

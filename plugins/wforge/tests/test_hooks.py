@@ -4,7 +4,10 @@ import json
 import os
 import subprocess
 import sys
+import socket
 import tempfile
+import urllib.error
+import urllib.request
 import time
 import unittest
 
@@ -35,7 +38,7 @@ def decision(out):
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.env = {"CLAUDE_CONFIG_DIR": self.tmp}
+        self.env = {"CLAUDE_CONFIG_DIR": self.tmp, "CLAUDE_PLUGIN_OPTION_BOARD_AUTOSTART": "false"}
         os.makedirs(os.path.join(self.tmp, "wforge", "sessions"))
 
     def usage(self, five, seven=10.0, age=0):
@@ -355,13 +358,22 @@ class AgentLedgerTests(Base):
         self.assertEqual(rec["effort"], "low")
         self.assertIsNotNone(rec["duration_s"])
 
-    def test_stop_without_start_or_transcript_still_records(self):
+    def test_internal_helper_without_type_or_transcript_is_skipped(self):
         r = run(os.path.join(HOOKS, "agents.py"), {"hook_event_name": "SubagentStop", "agent_id": "ghost", "agent_type": "", "session_id": "s1"}, self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "wforge", "agents.jsonl")))
+
+    def test_stop_finds_transcript_on_disk_when_path_missing(self):
+        sub = os.path.join(self.tmp, "projects", "-proj", "sess1", "subagents")
+        os.makedirs(sub)
+        with open(os.path.join(sub, "agent-z9.jsonl"), "w") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"model": "claude-opus-5-5", "usage": {"output_tokens": 7}}}) + "\n")
+        r = run(os.path.join(HOOKS, "agents.py"), {"hook_event_name": "SubagentStop", "agent_id": "z9", "agent_type": "", "session_id": "sess1"}, self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
         with open(os.path.join(self.tmp, "wforge", "agents.jsonl")) as f:
             rec = json.loads(f.read().strip().splitlines()[-1])
-        self.assertEqual(rec["tier"], "?")
-        self.assertIsNone(rec["duration_s"])
+        self.assertEqual(rec["tier"], "opus")
+        self.assertEqual(rec["output_tokens"], 7)
 
     def test_other_events_ignored(self):
         r = run(os.path.join(HOOKS, "agents.py"), {"hook_event_name": "PreToolUse", "agent_id": "a1"}, self.env)
@@ -393,9 +405,157 @@ class AgentLedgerTests(Base):
 
     def test_session_context_has_version(self):
         self.usage(10)
-        r = run(os.path.join(HOOKS, "session.py"), {"session_id": "s1"}, self.env)
+        r = run(os.path.join(HOOKS, "session.py"), {"session_id": "s1", "cwd": self.tmp}, self.env)
         ctx = decision(r.stdout)["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("wforge 0.3.1", ctx)
+        self.assertIn("wforge " + load(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"))["version"], ctx)
+        self.assertNotIn("Live board", ctx)
+        self.assertIn(self.tmp, load(os.path.join(self.tmp, "wforge", "roots.json")))
+
+
+class TranscriptScanTests(Base):
+    def fake_agent(self, aid, agent_type, model, finished, n=2, desc="do a thing", session="sess1", stamp=None):
+        sub = os.path.join(self.tmp, "projects", "-Users-me-proj", session, "subagents")
+        os.makedirs(sub, exist_ok=True)
+        t0 = int(time.time()) - 120
+        with open(os.path.join(sub, "agent-%s.jsonl" % aid), "w") as f:
+            for i in range(n):
+                ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(t0 + i * 30))
+                f.write(json.dumps({"type": "user", "message": {"role": "user", "content": "x" * 50}, "timestamp": ts, "cwd": "/Users/me/proj", "sessionId": session}) + "\n")
+                f.write(json.dumps({"type": "assistant", "effort": "high", "requestedModel": model, "cwd": "/Users/me/proj", "gitBranch": "main",
+                                    "sessionId": session, "timestamp": ts,
+                                    "message": {"model": model, "usage": {"input_tokens": 5, "output_tokens": 50, "cache_read_input_tokens": 500, "cache_creation_input_tokens": 20}}}) + "\n")
+        with open(os.path.join(sub, "agent-%s.meta.json" % aid), "w") as f:
+            json.dump({"agentType": agent_type, "description": desc, "model": "sonnet", "requestShape": "background", "finished": finished}, f)
+        return os.path.join(sub, "agent-%s.jsonl" % aid)
+
+    def test_scan_reads_meta_and_transcript(self):
+        self.fake_agent("a1", "backtester", "claude-opus-5-5", True, n=3, desc="T109 sweep")
+        self.fake_agent("a2", "wforge:scout", "claude-haiku-5-5", False, desc="still going")
+        r = run(os.path.join(BIN, "wforge-watch"), {}, self.env, args=("--json", "--root", self.tmp))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        d = json.loads(r.stdout)
+        self.assertEqual([a["agent_id"] for a in d["running"]], ["a2"])
+        self.assertEqual(d["running"][0]["description"], "still going")
+        done = {a["agent_id"]: a for a in d["recent"]}
+        self.assertIn("a1", done)
+        a1 = done["a1"]
+        self.assertEqual(a1["agent_type"], "backtester")
+        self.assertEqual(a1["tier"], "opus")
+        self.assertEqual(a1["requested_model"], "sonnet")
+        self.assertEqual(a1["turns"], 3)
+        self.assertEqual(a1["output_tokens"], 150)
+        self.assertEqual(a1["cache_read_tokens"], 1500)
+        self.assertEqual(a1["effort"], "high")
+        self.assertEqual(a1["duration_s"], 60)
+        self.assertEqual(a1["cwd"], "/Users/me/proj")
+        self.assertEqual(a1["session_id"], "sess1")
+        self.assertEqual(d["by_tier_24h"]["opus"]["n"], 1)
+        self.assertEqual(d["total_7d"], 1)
+        r = run(os.path.join(BIN, "wforge-watch"), {}, self.env, args=("--once", "--root", self.tmp))
+        self.assertIn("T109 sweep", r.stdout)
+        self.assertIn("still going", r.stdout)
+
+    def test_scan_is_incremental_and_handles_partial_lines(self):
+        path = self.fake_agent("a1", "coder", "claude-sonnet-5-5", False, n=1)
+        run(os.path.join(BIN, "wforge-watch"), {}, self.env, args=("--json", "--root", self.tmp))
+        cache = load(os.path.join(self.tmp, "wforge", "transcripts.json"))
+        first_offset = cache["files"][path]["offset"]
+        self.assertEqual(first_offset, os.path.getsize(path))
+        with open(path, "a") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"model": "claude-sonnet-5-5", "usage": {"output_tokens": 9}}}) + "\n")
+            f.write('{"type": "assistant", "message": {"model": "claude-sonnet-5-5", "usage": {"output_tokens": 999')
+        r = run(os.path.join(BIN, "wforge-watch"), {}, self.env, args=("--json", "--root", self.tmp))
+        a = json.loads(r.stdout)["running"][0]
+        self.assertEqual(a["turns"], 2)
+        self.assertEqual(a["output_tokens"], 59)
+        cache = load(os.path.join(self.tmp, "wforge", "transcripts.json"))
+        self.assertGreater(cache["files"][path]["offset"], first_offset)
+        self.assertLess(cache["files"][path]["offset"], os.path.getsize(path))
+
+    def test_abandoned_when_unfinished_and_idle(self):
+        path = self.fake_agent("a1", "coder", "claude-sonnet-5-5", False)
+        old = time.time() - 3600
+        os.utime(path, (old, old))
+        d = json.loads(run(os.path.join(BIN, "wforge-watch"), {}, self.env, args=("--json", "--root", self.tmp)).stdout)
+        self.assertEqual(d["running"], [])
+        self.assertEqual(d["abandoned"], 1)
+
+
+class BoardTests(Base):
+    BOARD = os.path.join(BIN, "wforge-board")
+
+    def free_port(self):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        return port
+
+    def get(self, port, path):
+        with urllib.request.urlopen("http://127.0.0.1:%d%s" % (port, path), timeout=3) as r:
+            return r.read().decode()
+
+    def wait_up(self, port):
+        for _ in range(50):
+            try:
+                return json.loads(self.get(port, "/api/health"))
+            except Exception:
+                time.sleep(0.1)
+        self.fail("board did not come up on %d" % port)
+
+    def test_serves_page_and_state(self):
+        self.usage(33)
+        port = self.free_port()
+        env = dict(os.environ, **self.env)
+        p = subprocess.Popen([sys.executable, self.BOARD, "--port", str(port), "--root", self.tmp], env=env,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            h = self.wait_up(port)
+            self.assertTrue(h["wforge"])
+            self.assertEqual(h["version"], load(os.path.join(PLUGIN, ".claude-plugin", "plugin.json"))["version"])
+            html = self.get(port, "/")
+            self.assertIn("<title>wforge board</title>", html)
+            self.assertIn("/api/state", html)
+            d = json.loads(self.get(port, "/api/state"))
+            self.assertEqual(d["snapshot"]["five"], 33)
+            self.assertEqual(d["root"], self.tmp)
+            self.assertIn(self.tmp, d["roots"])
+            d = json.loads(self.get(port, "/api/state?root=/nowhere/else"))
+            self.assertEqual(d["root"], self.tmp)
+            with self.assertRaises(urllib.error.HTTPError):
+                self.get(port, "/etc/passwd")
+        finally:
+            p.terminate()
+            p.wait(5)
+
+    def test_ensure_status_stop(self):
+        port = self.free_port()
+        env = dict(self.env, WFORGE_BOARD_PORT=str(port))
+        r = run(self.BOARD, {}, env, args=("--ensure",))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        try:
+            self.assertIn("started", r.stdout)
+            r = run(self.BOARD, {}, env, args=("--ensure",))
+            self.assertIn("already up", r.stdout)
+            r = run(self.BOARD, {}, env, args=("--status",))
+            self.assertTrue(r.stdout.startswith("up"), r.stdout)
+            self.assertTrue(os.path.exists(os.path.join(self.tmp, "wforge", "board.json")))
+        finally:
+            r = run(self.BOARD, {}, env, args=("--stop",))
+        self.assertIn("stopped", r.stdout)
+        r = run(self.BOARD, {}, env, args=("--status",))
+        self.assertTrue(r.stdout.startswith("down"), r.stdout)
+
+    def test_session_hook_starts_board_when_enabled(self):
+        port = self.free_port()
+        env = dict(self.env, WFORGE_BOARD_PORT=str(port), CLAUDE_PLUGIN_OPTION_BOARD_AUTOSTART="true")
+        try:
+            r = run(os.path.join(HOOKS, "session.py"), {"session_id": "s1", "cwd": self.tmp}, env)
+            ctx = decision(r.stdout)["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("Live board: http://127.0.0.1:%d" % port, ctx)
+            self.wait_up(port)
+        finally:
+            run(self.BOARD, {}, env, args=("--stop",))
 
 
 class VoiceTests(Base):

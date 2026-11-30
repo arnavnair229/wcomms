@@ -15,7 +15,7 @@ wforge is a Claude Code plugin, not a separate harness. Inference runs in your o
 - **A crew for one developer.** `/wforge:crew` files work to a local backlog (`.wforge/crew.json`), picks what the current window allows, runs ship tasks (a change on a branch) and scout tasks (an answer with evidence) through the tiered agents in worktrees, and hands back branches. It never merges. Each task's start and end stamp the 5-hour window, so `wforge-crew report` shows what the crew actually cost.
 - **Bearings and stow.** `/wforge:bearings` is a one-screen digest when you come back: window, backlog, decisions waiting on you, and the wcomms inbox if connected. `/wforge:stow` is the end-of-session sweep: settle the backlog, write durable knowledge to CLAUDE.md or memory with your approval, share team knowledge through wcomms, say whether it is safe to compact.
 - **Nightshift.** `wforge-nightshift` runs small committed steps toward one objective while you sleep, on a fresh branch, with a check command and rollback. API key only: an unattended loop on a plan login is the fastest way to a locked account.
-- **A live board.** `SubagentStart` and `SubagentStop` hooks keep a ledger of every subagent: type, the model that actually answered (read from the subagent's own transcript), effort, turns, input and output tokens, wall time. `wforge-watch` renders it in a second terminal split next to Claude Code, with the window bars, agents running now, the last finished ones, tokens by tier over 24 hours, and the crew backlog. Read-only, no API calls.
+- **A live board.** Every subagent Claude Code ran, read from Claude Code's own transcripts and meta files under `~/.claude/projects`: type, task description, the model that actually answered next to the one that was asked for, effort, turns, input and output tokens, wall time, running or abandoned. `SubagentStart`/`SubagentStop` hooks add the 5-hour window reading at each agent's start and stop. `wforge-board` serves it as a web page at http://127.0.0.1:7433 (started by every session, 127.0.0.1 only; open it as a VS Code tab with Simple Browser), with the window bars, agents running now with live timers, the last finished ones, tokens by tier over 24 hours, and the crew backlog with a picker for the repos you have opened. `wforge-watch` is the same board in a terminal. Both read only local files and make no API calls.
 - **Voice.** `/wforge:voice` sets up [Handy](https://handy.computer), a free offline push-to-talk app: hold a key, speak, release, the text lands in the Claude Code prompt. wforge checks the install and shortcut and gives you a spoken-prompt card; it does not bundle or download the app.
 
 ## Install
@@ -42,7 +42,7 @@ For local development without installing, from the wcomms checkout: `claude --pl
 - Workflows can be run directly: `/wforge:plan-build-verify`, `/wforge:fix-until-green`, `/wforge:review-changes`, `/wforge:migrate`. Each takes structured args; see the header comment in each script.
 - Bulk work on the API lane: `plugins/wforge/bin/wforge-bulk -m haiku "summarise every TODO under src/"`.
 - Several tasks, or work while you step away: `/wforge:crew` (backs onto `bin/wforge-crew` and the `wforge:crew` workflow).
-- Watching: `python3 plugins/wforge/bin/wforge-watch` in a split terminal (`/wforge:watch` prints the resolved command). `--once` for a snapshot, `--json` for scripts.
+- Watching: open http://127.0.0.1:7433 (`/wforge:board` explains the VS Code tab; `wforge-board --status|--open|--stop`), or `python3 plugins/wforge/bin/wforge-watch` in a split terminal. `--once` for a snapshot, `--json` for scripts. It covers every session on the machine, including ones started before wforge was installed.
 - Coming back: `/wforge:bearings`. Wrapping up: `/wforge:stow`. Overnight: `/wforge:nightshift`. Talking instead of typing: `/wforge:voice`.
 - Measuring a task by hand: `wforge-usage --mark start "label"` before, `--mark end "label"` after, `--marks` for the log.
 
@@ -78,9 +78,10 @@ plugins/wforge/            (inside the wcomms repo)
   .claude-plugin/plugin.json   manifest and user config
   agents/                      planner, builder, checker, skeptic, scout
   workflows/                   plan-build-verify, fix-until-green, review-changes, migrate, crew
-  skills/                      forge, budget, setup, crew, bearings, stow, nightshift, voice, watch
+  skills/                      forge, budget, setup, crew, bearings, stow, nightshift, voice, watch, board
   hooks/                       guard (PreToolUse), session (SessionStart), lockout (StopFailure), agents (SubagentStart/Stop ledger)
-  bin/                         wforge-statusline, wforge-usage, wforge-setup, wforge-bulk, wforge-crew, wforge-nightshift, wforge-voice, wforge-watch
+  bin/                         wforge-statusline, wforge-usage, wforge-setup, wforge-bulk, wforge-crew, wforge-nightshift, wforge-voice, wforge-watch, wforge-board
+  web/                         board.html, the page wforge-board serves
   sdk/wforge_api.py            Agent SDK runner for the API lane
   reference/tiers.md           why the tiers are what they are
   reference/ideas.md           what was borrowed from firstmate and its siblings, and what to build next

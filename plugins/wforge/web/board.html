@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>wforge board</title>
+<style>
+:root{--bg:#0d0b0c;--panel:#151214;--line:#262124;--rule:#1c1719;--text:#dcd6d8;--mute:#847b80;--wine:#8c2642;--wine2:#b9405f;
+--silver:#b8b8c0;--ok:#4ea375;--warn:#d9a23c;--bad:#d4475e;--haiku:#4fb3a9;--sonnet:#5b8def;--opus:#a070e0;--fable:#c9506e;
+--mono:ui-monospace,SFMono-Regular,Menlo,monospace;--sans:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 var(--sans)}
+header{display:flex;align-items:center;gap:14px;padding:12px 20px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:2}
+.brand{font-weight:600;letter-spacing:.02em}.brand small{color:var(--mute);font-weight:400;margin-left:6px;font-family:var(--mono);font-size:12px}
+.pill{padding:2px 10px;border-radius:999px;font-size:12px;border:1px solid var(--line);color:var(--silver);text-transform:uppercase;letter-spacing:.06em}
+.pill.ok{border-color:var(--ok);color:var(--ok)}.pill.soft{border-color:var(--warn);color:var(--warn)}
+.pill.hard{border-color:var(--bad);color:var(--bad);background:rgba(212,71,94,.1)}
+select{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font:inherit;max-width:260px}
+.spacer{flex:1}.clock{font-family:var(--mono);color:var(--mute);font-size:12px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px rgba(78,163,117,.15)}.dot.off{background:var(--mute);box-shadow:none}
+main{display:grid;grid-template-columns:1fr 1fr;gap:14px;padding:16px 20px;max-width:1400px}
+@media(max-width:900px){main{grid-template-columns:1fr;padding:12px 16px}}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;min-width:0}
+section.wide{grid-column:1/-1}
+h2{margin:0 0 10px;font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.08em;color:var(--mute);display:flex;gap:10px;align-items:baseline}
+h2 span{color:var(--silver);text-transform:none;letter-spacing:0;font-weight:400;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row{display:flex;justify-content:space-between;font-family:var(--mono);font-size:12px;color:var(--silver)}
+.bar{height:8px;background:#211c1f;border-radius:4px;overflow:hidden;margin:4px 0 12px}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--wine),var(--wine2));transition:width .6s}
+.bar.soft i{background:linear-gradient(90deg,#8c6a26,var(--warn))}.bar.hard i{background:linear-gradient(90deg,#7a2232,var(--bad))}
+.bar.haiku i{background:var(--haiku)}.bar.sonnet i{background:var(--sonnet)}.bar.opus i{background:var(--opus)}.bar.fable i{background:var(--fable)}.bar.unk i{background:var(--mute)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;color:var(--mute);font-weight:500;font-size:11px;text-transform:uppercase;letter-spacing:.06em;padding:4px 6px;border-bottom:1px solid var(--line)}
+td{padding:6px;border-bottom:1px solid var(--rule);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:280px}
+td.num,th.num{font-family:var(--mono);text-align:right;color:var(--silver)}td.dim{color:var(--mute)}
+.tier{display:inline-block;padding:1px 7px;border-radius:4px;font-size:11px;font-family:var(--mono)}
+.tier.haiku{color:var(--haiku);background:rgba(79,179,169,.12)}.tier.sonnet{color:var(--sonnet);background:rgba(91,141,239,.12)}
+.tier.opus{color:var(--opus);background:rgba(160,112,224,.12)}.tier.fable{color:var(--fable);background:rgba(201,80,110,.12)}.tier.unk{color:var(--mute);background:var(--rule)}
+.empty{color:var(--mute);font-size:13px;padding:6px 0}.hint{color:var(--warn);font-size:12px;margin-top:8px;line-height:1.5}
+.run{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--rule)}.run:last-child{border-bottom:0}
+.pulse{width:8px;height:8px;border-radius:50%;background:var(--wine2);animation:p 1.6s infinite;flex:none}
+@keyframes p{0%,100%{opacity:.35}50%{opacity:1}}
+.run b{font-weight:500}.run .meta{color:var(--mute);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.run .el{margin-left:auto;font-family:var(--mono);color:var(--silver);flex:none}
+.lock{background:rgba(212,71,94,.12);border:1px solid var(--bad);color:var(--bad);padding:8px 10px;border-radius:6px;margin-top:4px;font-size:13px}
+.tbar{display:grid;grid-template-columns:64px 1fr 190px;gap:10px;align-items:center;font-size:12px;padding:5px 0}.tbar .bar{margin:0}.tbar .n{font-family:var(--mono);color:var(--silver);text-align:right}
+.state{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute)}.state.running{color:var(--wine2)}.state.held{color:var(--warn)}.state.done{color:var(--ok)}
+footer{padding:4px 20px 20px;color:var(--mute);font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">wforge<small id="ver"></small></div>
+  <span id="lane" class="pill">…</span>
+  <select id="root" title="which repo's crew backlog to show"></select>
+  <div class="spacer"></div>
+  <span class="clock" id="clock"></span>
+  <div class="dot" id="dot" title="connected"></div>
+</header>
+<main>
+  <section><h2>usage window <span id="model"></span></h2><div id="window"></div></section>
+  <section><h2>running agents <span id="nrun"></span></h2><div id="running"></div></section>
+  <section class="wide"><h2>finished <span id="fin-sub">the model that actually answered, from each agent's own transcript</span></h2><div id="finished"></div></section>
+  <section><h2>last 24h by tier <span>output tokens</span></h2><div id="tiers"></div></section>
+  <section><h2>crew backlog <span id="crewname"></span></h2><div id="crew"></div></section>
+</main>
+<footer>Reads Claude Code's own subagent transcripts and the files wforge writes on this machine. No API calls. Refreshes every 2 seconds.</footer>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const dur = s => { s = Math.max(0, Math.floor(s || 0));
+  if (s >= 3600) return Math.floor(s/3600) + 'h' + String(Math.floor(s%3600/60)).padStart(2,'0') + 'm';
+  if (s >= 60) return Math.floor(s/60) + 'm' + String(s%60).padStart(2,'0') + 's';
+  return s + 's'; };
+const tok = n => { n = n || 0; return n >= 1e6 ? (n/1e6).toFixed(1)+'M' : n >= 1000 ? Math.round(n/1000)+'k' : String(n); };
+const at = e => { if (!e) return '?'; const d = new Date(e*1000), t = d.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
+  return d.toDateString() === new Date().toDateString() ? t : d.toLocaleDateString([], {month:'short', day:'numeric'}) + ' ' + t; };
+const base = p => p ? p.split('/').filter(Boolean).pop() : '';
+const TIERS = ['haiku','sonnet','opus','fable'];
+const tierCls = t => TIERS.includes(t) ? t : 'unk';
+const tier = t => `<span class="tier ${tierCls(t)}">${esc(t || '?')}</span>`;
+const stype = t => (t || '(internal)').replace('wforge:', 'wf:');
+const LANE = {ok:'normal', soft:'lean', hard:'hold', unknown:'passive'};
+
+let state = null, root = null, rootsKey = '';
+
+async function poll() {
+  try {
+    const r = await fetch('/api/state?last=20' + (root ? '&root=' + encodeURIComponent(root) : ''), {cache: 'no-store'});
+    state = await r.json();
+    root = state.root;
+    render();
+    $('dot').className = 'dot'; $('dot').title = 'connected';
+  } catch (e) {
+    $('dot').className = 'dot off'; $('dot').title = 'board server not reachable';
+  }
+}
+
+function render() {
+  const d = state, s = d.snapshot, lvl = d.level;
+  $('ver').textContent = d.version;
+  $('lane').textContent = LANE[lvl] || lvl; $('lane').className = 'pill ' + lvl;
+  const key = d.roots.join('\n');
+  if (key !== rootsKey) {
+    rootsKey = key;
+    $('root').innerHTML = d.roots.map(r => `<option value="${esc(r)}">${esc(base(r))}</option>`).join('');
+  }
+  $('root').value = d.root;
+  $('model').textContent = s.model ? '· ' + s.model : '';
+
+  let w = '';
+  if (s.known) {
+    const cls = lvl === 'ok' || lvl === 'unknown' ? '' : lvl;
+    w += `<div class="row"><span>5h</span><span>${s.five}% · resets ${at(s.five_resets)}</span></div><div class="bar ${cls}"><i style="width:${s.five}%"></i></div>`;
+    if (s.seven != null) w += `<div class="row"><span>7d</span><span>${s.seven}% · resets ${at(s.seven_resets)}</span></div><div class="bar"><i style="width:${s.seven}%"></i></div>`;
+    w += `<div class="row" style="color:var(--mute)"><span>lean above ${d.thresholds.soft}% · hold above ${d.thresholds.hard}%</span><span>weekly hold ${d.thresholds.weekly}%</span></div>`;
+  } else {
+    w = '<div class="empty">window unknown: run /wforge:setup, then make one request</div>';
+  }
+  if (s.lockout_until) w += `<div class="lock">locked out until ${at(s.lockout_until)}: the API answered rate_limit</div>`;
+  $('window').innerHTML = w;
+
+  $('nrun').textContent = d.running.length ? d.running.length : '';
+  $('running').innerHTML = d.running.length ? d.running.map(a =>
+    `<div class="run"><span class="pulse"></span><b>${esc(stype(a.agent_type))}</b><span class="meta">${esc(a.description || '')}${a.description ? ' · ' : ''}${esc(base(a.cwd))}${a.requested_model ? ' · asked for ' + esc(a.requested_model) : ''}</span><span class="el" data-start="${a.started || ''}">${dur(d.now - (a.started || d.now))}</span></div>`
+  ).join('') : '<div class="empty">none</div>';
+
+  $('fin-sub').textContent = `${d.total_7d} in the last 7 days` + (d.abandoned ? ` · ${d.abandoned} abandoned (session ended mid-run)` : '') + ' · model read from each agent\'s own transcript';
+  if (d.recent.length) {
+    $('finished').innerHTML = `<table><thead><tr><th>type</th><th>task</th><th>repo</th><th>model</th><th>effort</th><th class="num">turns</th><th class="num">in</th><th class="num">out</th><th class="num">time</th><th class="num">done</th></tr></thead><tbody>` +
+      d.recent.slice().reverse().map(a => {
+        const inp = (a.input_tokens||0) + (a.cache_read_tokens||0) + (a.cache_write_tokens||0);
+        const asked = a.requested_model && a.model && !String(a.model).includes(a.requested_model) ? ` <span class="dim" style="font-size:11px" title="model the caller asked for">(asked ${esc(a.requested_model)})</span>` : '';
+        return `<tr><td>${esc(stype(a.agent_type))}</td><td title="${esc(a.description||'')}">${esc(a.description || '')}</td><td class="dim">${esc(base(a.cwd))}</td><td>${tier(a.tier)} <span class="dim" style="font-size:11px">${esc(a.model || '')}</span>${asked}</td><td class="dim">${esc(a.effort || '-')}</td><td class="num">${a.turns||0}</td><td class="num">${tok(inp)}</td><td class="num">${tok(a.output_tokens)}</td><td class="num">${a.duration_s == null ? '?' : dur(a.duration_s)}</td><td class="num">${at(a.t)}</td></tr>`;
+      }).join('') + '</tbody></table>';
+  } else {
+    $('finished').innerHTML = '<div class="empty">nothing yet; the ledger fills as subagents finish</div>' +
+      (d.running.length ? '' : '<div class="hint">No subagent transcripts in the last 7 days under ~/.claude/projects.</div>');
+  }
+
+  const bt = d.by_tier_24h, keys = ['haiku','sonnet','opus','fable','?'].filter(k => bt[k]);
+  if (keys.length) {
+    const max = Math.max(...keys.map(k => bt[k].out)) || 1;
+    $('tiers').innerHTML = keys.map(k => `<div class="tbar">${tier(k)}<div class="bar ${tierCls(k)}"><i style="width:${Math.max(2, bt[k].out/max*100)}%"></i></div><span class="n">${bt[k].n} agents · ${tok(bt[k].inp)} in · ${tok(bt[k].out)} out · ${dur(bt[k].secs)}</span></div>`).join('');
+    const opus = (bt.opus ? bt.opus.n : 0) + (bt.fable ? bt.fable.n : 0), haiku = bt.haiku ? bt.haiku.n : 0;
+    if (opus > haiku && opus > 1) $('tiers').innerHTML += '<div class="hint">More opus-class agents than haiku today: the tier table is not being followed.</div>';
+  } else {
+    $('tiers').innerHTML = '<div class="empty">no finished agents in the last 24 hours</div>';
+  }
+
+  const c = d.crew;
+  $('crewname').textContent = c.project || 'no .wforge/crew.json in ' + base(d.root);
+  const rows = c.live.map(t => {
+    const extra = t.state === 'held' && t.hold ? 'held: ' + t.hold : t.state === 'running' && t.started ? dur(d.now - t.started) : '';
+    return `<tr><td class="num">${esc(t.id)}</td><td><span class="state ${esc(t.state)}">${esc(t.state)}</span></td><td class="dim">${esc(t.shape)} ${esc(t.size)}</td><td>${esc(t.title)}</td><td class="dim">${esc(extra)}</td></tr>`;
+  }).concat(c.done_24h.map(t => {
+    const extra = (t.cost_pts != null ? '+' + t.cost_pts + ' pts' : '') + (t.branch ? ' → ' + t.branch : '');
+    return `<tr><td class="num">${esc(t.id)}</td><td><span class="state done">done</span></td><td class="dim">${esc(t.shape)} ${esc(t.size)}</td><td class="dim">${esc(t.title)}</td><td class="dim">${esc(extra)}</td></tr>`;
+  }));
+  $('crew').innerHTML = rows.length ? `<table><tbody>${rows.join('')}</tbody></table>` : '<div class="empty">empty · /wforge:crew files tasks here</div>';
+}
+
+function tick() {
+  $('clock').textContent = new Date().toLocaleTimeString();
+  const now = Date.now() / 1000;
+  document.querySelectorAll('.el[data-start]').forEach(el => { const s = +el.dataset.start; if (s) el.textContent = dur(now - s); });
+}
+
+$('root').addEventListener('change', e => { root = e.target.value; poll(); });
+setInterval(poll, 2000); setInterval(tick, 1000); poll(); tick();
+</script>
+</body>
+</html>
