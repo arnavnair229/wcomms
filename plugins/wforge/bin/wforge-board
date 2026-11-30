@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Local web board: the same picture as wforge-watch, as a page you keep open in a browser tab or in VS Code's
+Simple Browser. Listens on 127.0.0.1 only and reads only the files wforge already writes; no API calls.
+
+  wforge-board               serve in the foreground until Ctrl-C
+  wforge-board --ensure      start in the background unless already up (the SessionStart hook does this)
+  wforge-board --open        ensure, then open the page in the default browser
+  wforge-board --status      is it up, which version, which URL
+  wforge-board --stop        stop the background server
+  wforge-board --port N      listen on N (default 7433; also WFORGE_BOARD_PORT or the board_port plugin option)
+  wforge-board --root DIR    default repo for the crew backlog; the page can switch between recent repos
+  wforge-board --quiet       print nothing on success (for hooks)
+
+Endpoints: /  the page    /api/state  the JSON wforge-watch --json gives, plus recent repos    /api/health
+"""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
+import wforge_common as W  # noqa: E402
+
+PAGE = os.path.join(HERE, "..", "web", "board.html")
+STARTED = int(time.time())
+
+
+def load_watch():
+    loader = importlib.machinery.SourceFileLoader("wforge_watch", os.path.join(HERE, "wforge-watch"))
+    spec = importlib.util.spec_from_loader("wforge_watch", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def url(port):
+    return "http://127.0.0.1:%d" % port
+
+
+def health(port):
+    try:
+        with urllib.request.urlopen(url(port) + "/api/health", timeout=1.5) as r:
+            d = json.load(r)
+            return d if d.get("wforge") else None
+    except Exception:
+        return None
+
+
+def listening(port):
+    s = socket.socket()
+    s.settimeout(0.5)
+    try:
+        s.connect(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "wforge-board"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def send(self, code, ctype, body):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_json(self, obj, code=200):
+        self.send(code, "application/json", json.dumps(obj).encode())
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        srv = self.server
+        if u.path == "/":
+            try:
+                with open(PAGE, "rb") as f:
+                    body = f.read()
+            except OSError:
+                return self.send(500, "text/plain", b"board page missing")
+            return self.send(200, "text/html; charset=utf-8", body)
+        if u.path == "/api/health":
+            return self.send_json({"wforge": True, "version": W.plugin_version(), "pid": os.getpid(), "port": srv.port, "started": STARTED})
+        if u.path == "/api/state":
+            roots = W.recent_roots()
+            allowed = set(roots) | ({srv.root} if srv.root else set())
+            root = (q.get("root") or [None])[0]
+            if root not in allowed:
+                root = srv.root or (roots[0] if roots else os.getcwd())
+            try:
+                last = max(1, min(200, int((q.get("last") or ["20"])[0])))
+            except ValueError:
+                last = 20
+            d = srv.watch.gather(root, (q.get("session") or [None])[0], last)
+            d["root"] = root
+            d["roots"] = sorted(allowed, key=lambda r: (r != root, r))
+            d["port"] = srv.port
+            d["served_by"] = os.getpid()
+            return self.send_json(d)
+        self.send(404, "text/plain", b"not found")
+
+
+def serve(port, root, quiet):
+    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    srv.daemon_threads = True
+    srv.port, srv.root, srv.watch = port, root, load_watch()
+    info = os.path.join(W.state_dir(), "board.json")
+    W.write_json(info, {"pid": os.getpid(), "port": port, "version": W.plugin_version(), "started": STARTED, "root": root})
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, stop)
+    if not quiet:
+        print("wforge board %s at %s  (Ctrl-C to stop)" % (W.plugin_version(), url(port)))
+        sys.stdout.flush()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+        try:
+            os.remove(info)
+        except OSError:
+            pass
+
+
+def spawn(port, root):
+    log = open(os.path.join(W.state_dir(), "board.log"), "a")
+    cmd = [sys.executable, os.path.abspath(__file__), "--port", str(port), "--quiet"]
+    if root:
+        cmd += ["--root", root]
+    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, close_fds=True)
+
+
+def stop(port, quiet):
+    h = health(port)
+    if not h:
+        if not quiet:
+            print("board is not running on port %d" % port)
+        return True
+    try:
+        os.kill(int(h["pid"]), signal.SIGTERM)
+    except (OSError, ValueError, KeyError):
+        pass
+    for _ in range(30):
+        if not listening(port):
+            if not quiet:
+                print("stopped board (pid %s)" % h.get("pid"))
+            return True
+        time.sleep(0.1)
+    if not quiet:
+        print("board did not stop; pid %s" % h.get("pid"), file=sys.stderr)
+    return False
+
+
+def ensure(port, root, quiet):
+    h = health(port)
+    if h:
+        if h.get("version") == W.plugin_version():
+            if not quiet:
+                print("board already up at %s (%s)" % (url(port), h["version"]))
+            return True
+        # An older plugin version is serving; replace it so the page and hooks match.
+        stop(port, True)
+    elif listening(port):
+        if not quiet:
+            print("port %d is taken by something that is not the wforge board; try --port" % port, file=sys.stderr)
+        return False
+    spawn(port, root)
+    for _ in range(40):
+        time.sleep(0.1)
+        if health(port):
+            if not quiet:
+                print("board started at %s" % url(port))
+            return True
+    if not quiet:
+        print("board did not come up; see %s" % os.path.join(W.state_dir(), "board.log"), file=sys.stderr)
+    return False
+
+
+def status(port):
+    h = health(port)
+    if h:
+        up = int(time.time()) - int(h.get("started") or time.time())
+        print("up  %s  version %s  pid %s  for %dm" % (url(port), h.get("version"), h.get("pid"), up // 60))
+        return True
+    print("down  (%s)  start with: wforge-board --ensure" % url(port))
+    return False
+
+
+def open_page(port):
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    try:
+        subprocess.Popen([opener, url(port)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        print("open this in a browser: " + url(port))
+
+
+def main():
+    argv = sys.argv[1:]
+    if argv and argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    watch = load_watch()
+    quiet = watch.flag(argv, "--quiet", False, has_value=False)
+    port = int(watch.flag(argv, "--port", str(W.board_port())))
+    root = watch.flag(argv, "--root", None)
+    root = os.path.abspath(root) if root else None
+    if watch.flag(argv, "--status", False, has_value=False):
+        return 0 if status(port) else 1
+    if watch.flag(argv, "--stop", False, has_value=False):
+        return 0 if stop(port, quiet) else 1
+    if watch.flag(argv, "--open", False, has_value=False):
+        ok = ensure(port, root, quiet)
+        open_page(port)
+        return 0 if ok else 1
+    if watch.flag(argv, "--ensure", False, has_value=False):
+        return 0 if ensure(port, root, quiet) else 1
+    serve(port, root, quiet)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

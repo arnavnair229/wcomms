@@ -8,19 +8,27 @@ Stop:  remove it, read the subagent's own transcript for the model that actually
 The hook prints nothing, so it never changes what the subagent or the parent does. The ledger is
 what bin/wforge-watch renders and what proves which tier each step ran on.
 """
+import glob
 import os
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import wforge_common as W  # noqa: E402
+import wforge_ledger as L  # noqa: E402
 
 KEEP_RECORDS = 2000
 
 
-def tier_of(model):
-    rank = W.model_rank(model)
-    return {1: "haiku", 2: "sonnet", 3: "opus", 4: "fable"}.get(rank, "?")
+tier_of = L.tier_of
+
+
+def find_transcript(session_id, aid):
+    """Claude Code keeps agent-<id>.jsonl under <config>/projects/<project>/<session>/subagents/."""
+    if not session_id:
+        return None
+    hits = glob.glob(os.path.join(L.projects_dir(), "*", session_id, "subagents", "**", "agent-%s.jsonl" % aid), recursive=True)
+    return hits[0] if hits else None
 
 
 def read_transcript(path):
@@ -80,9 +88,15 @@ def main():
 
     start = open_agents.pop(aid, None) or {}
     W.write_json(open_path, open_agents)
-    stats = read_transcript(inp.get("agent_transcript_path"))
+    tpath = inp.get("agent_transcript_path")
+    if not tpath or not os.path.exists(os.path.expanduser(tpath)):
+        tpath = find_transcript(inp.get("session_id"), aid)
+    agent_type = inp.get("agent_type") or start.get("agent_type") or ""
+    if not agent_type and not tpath and not start:
+        return                      # Claude Code's internal helper agents (prompt suggestions, /btw): not worth a row
+    stats = read_transcript(tpath)
     rec = {
-        "t": now, "agent_id": aid, "agent_type": inp.get("agent_type") or start.get("agent_type") or "",
+        "t": now, "agent_id": aid, "agent_type": agent_type, "description": "",
         "session_id": inp.get("session_id"), "cwd": inp.get("cwd") or start.get("cwd"),
         "started": start.get("started"), "duration_s": (now - start["started"]) if start.get("started") else None,
         "model": stats["model"], "tier": tier_of(stats["model"]), "effort": stats["effort"] or effort or start.get("effort"),

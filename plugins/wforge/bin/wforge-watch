@@ -10,7 +10,8 @@ model, tokens and duration, and the crew backlog. Open it in a second terminal s
   wforge-watch --session ID    only agents from one Claude Code session
   wforge-watch --last N        how many finished agents to list (default 12)
 
-Reads only files wforge already writes under <config>/wforge/; it never calls the API.
+Reads Claude Code's own subagent transcripts under <config>/projects/ plus the files wforge writes under
+<config>/wforge/; it never calls the API.
 """
 import json
 import os
@@ -22,6 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "hooks"))
 sys.path.insert(0, HERE)
 import wforge_common as W  # noqa: E402
+import wforge_ledger as L  # noqa: E402
 
 TIER_COLOR = {"haiku": "\033[36m", "sonnet": "\033[34m", "opus": "\033[35m", "fable": "\033[31m", "?": "\033[90m"}
 RESET = "\033[0m"
@@ -80,17 +82,35 @@ def crew_root(override):
     return os.getcwd()
 
 
+def merged_agents(days=L.DEFAULT_DAYS):
+    """Transcript scan first (complete, has descriptions); hook ledger rows fill in agents with no transcript
+    on disk, and hook-open agents with no transcript yet count as running."""
+    recs = L.scan(days)
+    by_id = {r["agent_id"]: r for r in recs}
+    for r in W.read_jsonl(W.agents_path()):
+        aid = r.get("agent_id")
+        if not aid or aid in by_id or not r.get("agent_type"):
+            continue                       # internal helper agents (no type, no transcript) are noise
+        r = dict(r, status="done", description=r.get("description") or "", requested_model=None)
+        by_id[aid] = r
+    for aid, a in ((W.read_json(W.open_agents_path(), {}) or {})).items():
+        if aid not in by_id:
+            by_id[aid] = dict(a, status="running", description="", t=None, model=None, tier="?", turns=0,
+                              input_tokens=0, output_tokens=0, cache_read_tokens=0, cache_write_tokens=0, duration_s=None)
+    return list(by_id.values())
+
+
 def gather(root, session, last):
     now = time.time()
     snap = W.snapshot()
     th = W.thresholds()
     lvl = W.level(snap, th)
-    running = list((W.read_json(W.open_agents_path(), {}) or {}).values())
-    finished = W.read_jsonl(W.agents_path())
+    agents = merged_agents()
     if session:
-        running = [a for a in running if a.get("session_id") == session]
-        finished = [a for a in finished if a.get("session_id") == session]
-    running.sort(key=lambda a: a.get("started") or 0)
+        agents = [a for a in agents if a.get("session_id") == session]
+    running = sorted([a for a in agents if a["status"] == "running"], key=lambda a: a.get("started") or 0)
+    finished = sorted([a for a in agents if a["status"] == "done"], key=lambda a: a.get("t") or 0)
+    abandoned = len([a for a in agents if a["status"] == "abandoned"])
     recent = finished[-last:]
     day = [a for a in finished if now - (a.get("t") or 0) < 86400]
     by_tier = {}
@@ -107,7 +127,7 @@ def gather(root, session, last):
     done_tasks = [t for t in tasks if t["state"] == "done" and t.get("finished") and now - t["finished"] < 86400]
     return {
         "now": int(now), "version": W.plugin_version(), "level": lvl, "snapshot": snap, "thresholds": th,
-        "running": running, "recent": recent, "by_tier_24h": by_tier,
+        "running": running, "recent": recent, "by_tier_24h": by_tier, "abandoned": abandoned, "total_7d": len(finished),
         "crew": {"project": (crew or {}).get("project"), "live": live_tasks, "done_24h": done_tasks, "file": crew_file},
     }
 
@@ -133,7 +153,8 @@ def render(d, color=True):
         lines.append(c(DIM, "  none"))
     for a in d["running"]:
         el = d["now"] - (a.get("started") or d["now"])
-        lines.append("  %-22s %-8s %s" % (short_type(a.get("agent_type"))[:22], fmt_dur(el), c(DIM, os.path.basename(a.get("cwd") or ""))))
+        lines.append("  %-18s %-8s %s" % (short_type(a.get("agent_type"))[:18], fmt_dur(el),
+                                             c(DIM, (a.get("description") or os.path.basename(a.get("cwd") or ""))[:44])))
 
     lines.append("")
     lines.append(c(BOLD, "finished (last %d)" % len(d["recent"])) + c(DIM, "   type · model · effort · turns · in/out tokens · time"))
@@ -142,10 +163,10 @@ def render(d, color=True):
     for a in reversed(d["recent"]):
         tier = a.get("tier") or "?"
         inp = (a.get("input_tokens") or 0) + (a.get("cache_read_tokens") or 0) + (a.get("cache_write_tokens") or 0)
-        lines.append("  %-22s %s %-7s %-3s %6s/%-6s %s" % (
-            short_type(a.get("agent_type"))[:22], c(TIER_COLOR.get(tier, DIM), "%-6s" % tier),
+        lines.append("  %-18s %s %-7s %-3s %6s/%-6s %s  %s" % (
+            short_type(a.get("agent_type"))[:18], c(TIER_COLOR.get(tier, DIM), "%-6s" % tier),
             (a.get("effort") or "-")[:7], a.get("turns") or 0, fmt_tokens(inp), fmt_tokens(a.get("output_tokens") or 0),
-            fmt_dur(a.get("duration_s"))))
+            fmt_dur(a.get("duration_s")), c(DIM, (a.get("description") or "")[:36])))
 
     if d["by_tier_24h"]:
         lines.append("")
